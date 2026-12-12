@@ -566,8 +566,11 @@ class AstCreator(
     exprTypeFullName(receiver).orElse(importedName).getOrElse(Defines.UnresolvedNamespace)
   }
 
-  protected def astsForKtCallExpressionArguments(callExpr: KtCallElement): List[Ast] = {
-    val calledFuncDesc = bindingUtils.getCalledFunctionDesc(callExpr.getCalleeExpression)
+  protected def astsForKtCallExpressionArguments(
+    callExpr: KtCallElement,
+    calledFuncDescMaybe: Option[FunctionDescriptor] = None
+  ): List[Ast] = {
+    val calledFuncDesc = calledFuncDescMaybe.orElse(bindingUtils.getCalledFunctionDesc(callExpr.getCalleeExpression))
 
     withIndex(callExpr.getValueArguments.asScala.toSeq) { case (arg, idx) =>
       val argumentNameMaybe = Option(arg.getArgumentName).map(_.getReferenceExpression.getText)

@@ -17,7 +17,6 @@ import io.shiftleft.codepropertygraph.generated.{
   Operators
 }
 import io.shiftleft.codepropertygraph.generated.nodes.NewBlock
-import io.shiftleft.codepropertygraph.generated.nodes.NewCall
 import io.shiftleft.codepropertygraph.generated.nodes.NewMethod
 import io.shiftleft.codepropertygraph.generated.nodes.NewTypeDecl
 import io.shiftleft.semanticcpg.language.*
@@ -85,6 +84,8 @@ trait AstForDeclarationsCreator(implicit withSchemaValidation: ValidationMode) {
     methodAstParentStack.push(typeDecl)
 
     val primaryCtor       = ktClass.getPrimaryConstructor
+    val secondaryCtors    = ktClass.getSecondaryConstructors.asScala.toSeq
+    val hasPrimaryCtor    = primaryCtor != null || secondaryCtors.isEmpty
     val constructorParams = ktClass.getPrimaryConstructorParameters.asScala.toList
 
     val (fullName, signature) =
@@ -155,49 +156,63 @@ trait AstForDeclarationsCreator(implicit withSchemaValidation: ValidationMode) {
       .map(_.getDeclarations.asScala.filterNot(_.isInstanceOf[KtNamedFunction]))
       .getOrElse(List())
 
-    val memberInitializerSetCalls =
-      classDeclarations.collectAll[KtProperty].filter(_.getInitializer != null).map { decl =>
-        val initializerAsts = astsForExpression(decl.getInitializer)
-        val rhsAst          =
-          if (initializerAsts.size == 1) initializerAsts.head
-          else Ast(unknownNode(decl, "<empty>"))
+    def memberInitializerSetCallAsts: Seq[Ast] =
+      classDeclarations
+        .collectAll[KtProperty]
+        .filter(_.getInitializer != null)
+        .map { decl =>
+          val initializerAsts = astsForExpression(decl.getInitializer)
+          val rhsAst          =
+            if (initializerAsts.size == 1) initializerAsts.head
+            else Ast(unknownNode(decl, "<empty>"))
 
-        val thisIdentifier =
-          identifierNode(decl, Constants.ThisName, Constants.ThisName, classFullName, Seq(classFullName))
-        val thisAst = astWithRefEdgeMaybe(Constants.ThisName, thisIdentifier)
+          val thisIdentifier =
+            identifierNode(decl, Constants.ThisName, Constants.ThisName, classFullName, Seq(classFullName))
+          val thisAst = astWithRefEdgeMaybe(Constants.ThisName, thisIdentifier)
 
-        val fieldIdentifier = fieldIdentifierNode(decl, decl.getName, decl.getName)
-        val fieldAccessCall =
-          operatorCallNode(decl, s"${Constants.ThisName}.${fieldIdentifier.canonicalName}", Operators.fieldAccess, None)
-        val fieldAccessCallAst = callAst(fieldAccessCall, List(thisAst, Ast(fieldIdentifier)))
+          val fieldIdentifier = fieldIdentifierNode(decl, decl.getName, decl.getName)
+          val fieldAccessCall =
+            operatorCallNode(
+              decl,
+              s"${Constants.ThisName}.${fieldIdentifier.canonicalName}",
+              Operators.fieldAccess,
+              None
+            )
+          val fieldAccessCallAst = callAst(fieldAccessCall, List(thisAst, Ast(fieldIdentifier)))
 
-        val assignmentNode = operatorCallNode(
-          decl,
-          shortenCode(s"${fieldAccessCall.code} = ${decl.getInitializer.getText}"),
-          Operators.assignment,
-          None
-        )
-        callAst(assignmentNode, List(fieldAccessCallAst, rhsAst))
-      }
+          val assignmentNode = operatorCallNode(
+            decl,
+            shortenCode(s"${fieldAccessCall.code} = ${decl.getInitializer.getText}"),
+            Operators.assignment,
+            None
+          )
+          callAst(assignmentNode, List(fieldAccessCallAst, rhsAst))
+        }
+        .toSeq
 
-    val anonymousInitExpressions = ktClass.getAnonymousInitializers.asScala
-    val anonymousInitAsts        = anonymousInitExpressions.flatMap(astsForExpression(_))
+    val anonymousInitExpressions                = ktClass.getAnonymousInitializers.asScala
+    def constructorInitializationAsts: Seq[Ast] =
+      memberInitializerSetCallAsts ++ anonymousInitExpressions.flatMap(astsForExpression(_))
+    val constructorInitializationAstsProvider: () => Seq[Ast] = () => constructorInitializationAsts
 
-    val constructorMethodReturn = methodReturnNode(ktClass.getPrimaryConstructor, TypeConstants.Void)
-    val constructorAst          = methodAst(
-      primaryCtorMethodNode,
-      constructorParamsAsts,
-      blockAst(
-        blockNode(ktClass, "", TypeConstants.Void),
-        superCtorCallAsts ++ memberSetCalls ++ memberInitializerSetCalls ++ anonymousInitAsts
-      ),
-      constructorMethodReturn,
-      Seq(modifierNode(primaryCtor, ModifierTypes.CONSTRUCTOR))
-    )
-    val node =
-      bindingNode(primaryCtorMethodNode.name, primaryCtorMethodNode.signature, primaryCtorMethodNode.fullName)
-    val ctorBindingInfo =
+    val constructorAstMaybe = Option.when(hasPrimaryCtor) {
+      val constructorMethodReturn = methodReturnNode(ktClass.getPrimaryConstructor, TypeConstants.Void)
+      methodAst(
+        primaryCtorMethodNode,
+        constructorParamsAsts,
+        blockAst(
+          blockNode(ktClass, "", TypeConstants.Void),
+          superCtorCallAsts ++ memberSetCalls ++ constructorInitializationAsts
+        ),
+        constructorMethodReturn,
+        Seq(modifierNode(primaryCtor, ModifierTypes.CONSTRUCTOR))
+      )
+    }
+    val ctorBindingInfoMaybe = constructorAstMaybe.map { _ =>
+      val node =
+        bindingNode(primaryCtorMethodNode.name, primaryCtorMethodNode.signature, primaryCtorMethodNode.fullName)
       BindingInfo(node, List((typeDecl, node, EdgeTypes.BINDS), (node, primaryCtorMethodNode, EdgeTypes.REF)))
+    }
 
     val membersFromPrimaryCtorAsts = ktClass.getPrimaryConstructorParameters.asScala.toList.collect {
       case param if param.hasValOrVar =>
@@ -209,19 +224,13 @@ trait AstForDeclarationsCreator(implicit withSchemaValidation: ValidationMode) {
         Ast(memberNode_)
     }
 
-    val primaryCtorCall =
-      callNode(
-        ktClass.getPrimaryConstructor,
-        Defines.ConstructorMethodName,
-        primaryCtorMethodNode.name,
-        primaryCtorMethodNode.fullName,
-        DispatchTypes.STATIC_DISPATCH,
-        Some(primaryCtorMethodNode.signature),
-        Some(constructorMethodReturn.typeFullName)
-      )
-
     val secondaryConstructorAsts =
-      secondaryCtorAsts(ktClass.getSecondaryConstructors.asScala.toSeq, classFullName, primaryCtorCall)
+      secondaryCtorAsts(
+        secondaryCtors,
+        classFullName,
+        constructorInitializationAstsProvider,
+        includeInitializers = !hasPrimaryCtor
+      )
     val _componentNMethodAsts = ktClass match {
       case typedExpr: KtClass if typedExpr.isData =>
         componentNMethodAsts(
@@ -270,11 +279,11 @@ trait AstForDeclarationsCreator(implicit withSchemaValidation: ValidationMode) {
 
     val companionObjectAsts = ktClass.getCompanionObjects.asScala.map(astForClassOrObject(_, None))
     val children            =
-      methodAndAccessorAsts ++ List(constructorAst) ++ membersFromPrimaryCtorAsts ++ secondaryConstructorAsts ++
+      methodAndAccessorAsts ++ constructorAstMaybe.toList ++ membersFromPrimaryCtorAsts ++ secondaryConstructorAsts ++
         _componentNMethodAsts.toList ++ memberAsts ++ annotationAsts ++ modifiers ++ innerTypeDeclAsts ++ companionObjectAsts
     val ast = Ast(typeDecl).withChildren(children)
 
-    (List(ctorBindingInfo) ++ bindingsInfo ++ componentNBindingsInfo).foreach(bindingInfoQueue.prepend)
+    (ctorBindingInfoMaybe.toList ++ bindingsInfo ++ componentNBindingsInfo).foreach(bindingInfoQueue.prepend)
 
     val genericBindingsInfo = createGenericMethodBindings(classDesc, classFunctions.toSeq, methodAsts, typeDecl)
     genericBindingsInfo.foreach(bindingInfoQueue.prepend)
@@ -615,14 +624,48 @@ trait AstForDeclarationsCreator(implicit withSchemaValidation: ValidationMode) {
     }
   }
 
+  private def constructorDelegationAst(ctor: KtSecondaryConstructor, classFullName: String): Option[Ast] = {
+    Option(ctor.getDelegationCall).map { delegationCall =>
+      val constructorDescMaybe = bindingUtils.getConstructorDelegationDesc(ctor)
+      val descFullName         = constructorDescMaybe
+        .flatMap(nameRenderer.descFullName)
+        .getOrElse {
+          if (delegationCall.isCallToThis) s"$classFullName.${Defines.ConstructorMethodName}"
+          else Defines.UnresolvedNamespace
+        }
+      val signature = constructorDescMaybe
+        .flatMap(nameRenderer.funcDescSignature)
+        .getOrElse(s"${Defines.UnresolvedSignature}(${delegationCall.getValueArguments.size()})")
+      val fullName = nameRenderer.combineFunctionFullName(descFullName, signature)
+
+      val delegationCallNode = callNode(
+        delegationCall,
+        code(delegationCall),
+        Defines.ConstructorMethodName,
+        fullName,
+        DispatchTypes.STATIC_DISPATCH,
+        Some(signature),
+        Some(TypeConstants.Void)
+      )
+      val thisIdentifier =
+        identifierNode(delegationCall, Constants.ThisName, Constants.ThisName, classFullName, Seq(classFullName))
+      val thisAst = astWithRefEdgeMaybe(Constants.ThisName, thisIdentifier)
+      callAst(
+        delegationCallNode,
+        astsForKtCallExpressionArguments(delegationCall, constructorDescMaybe.map(desc => desc: FunctionDescriptor)),
+        Some(thisAst)
+      )
+    }
+  }
+
   private def secondaryCtorAsts(
     ctors: Seq[KtSecondaryConstructor],
     classFullName: String,
-    primaryCtorCall: NewCall
+    initializationAstsProvider: () => Seq[Ast],
+    includeInitializers: Boolean
   ): Seq[Ast] = {
     ctors.map { ctor =>
-      val primaryCtorCallAst = List(Ast(primaryCtorCall.copy))
-      val constructorParams  = ctor.getValueParameters.asScala.toList
+      val constructorParams = ctor.getValueParameters.asScala.toList
 
       val constructorDesc = bindingUtils.getConstructorDesc(ctor)
       val descFullName    = nameRenderer
@@ -652,13 +695,19 @@ trait AstForDeclarationsCreator(implicit withSchemaValidation: ValidationMode) {
       val constructorParamsAsts = Seq(Ast(ctorThisParam)) ++
         withIndex(constructorParams) { (p, idx) => astForParameter(p, idx) }
 
+      val delegatesToThis = Option(ctor.getDelegationCallOrNull).exists(_.isCallToThis)
+      val initializerAsts =
+        if (includeInitializers && !delegatesToThis) initializationAstsProvider()
+        else Seq()
+      val preStatements = constructorDelegationAst(ctor, classFullName).toList ++ initializerAsts
+
       val ctorMethodBlockAst =
         ctor.getBodyExpression match {
           case b: KtBlockExpression =>
-            astForBlock(b, preStatements = Option(primaryCtorCallAst))
+            astForBlock(b, preStatements = Option(preStatements).filter(_.nonEmpty))
           case null =>
             val node = NewBlock().code(Constants.Empty).typeFullName(TypeConstants.Any)
-            blockAst(node, primaryCtorCallAst)
+            blockAst(node, preStatements)
         }
       scope.popScope()
 

@@ -69,6 +69,13 @@ class BindingContextUtils(val bindingContext: BindingContext) {
     bindingContext.get(BindingContext.CONSTRUCTOR, constructorAst)
   }
 
+  def getConstructorDelegationDesc(constructorAst: KtConstructor[?]): Option[ConstructorDescriptor] = {
+    Option(getConstructorDesc(constructorAst)).flatMap { constructorDesc =>
+      Option(bindingContext.get(BindingContext.CONSTRUCTOR_RESOLVED_DELEGATION_CALL, constructorDesc))
+        .map(_.getResultingDescriptor)
+    }
+  }
+
   def getCalledFunctionDesc(destructuringAst: KtDestructuringDeclarationEntry): Option[FunctionDescriptor] = {
     val resolvedCall = Option(bindingContext.get(BindingContext.COMPONENT_RESOLVED_CALL, destructuringAst))
     resolvedCall.map(_.getResultingDescriptor)
