@@ -189,7 +189,7 @@ class ConstructorTests extends KotlinCode2CpgFixture(withOssDataflow = false) {
       m.methodReturn.lineNumber shouldBe Some(6)
       m.methodReturn.columnNumber shouldBe Some(4)
 
-      m.block.astChildren.map(_.code).l shouldBe List(Defines.ConstructorMethodName, "this.bar = bar")
+      m.block.astChildren.map(_.code).l shouldBe List("this(foo)", "this.bar = bar")
 
       val List(mThisParam: MethodParameterIn, firstParam: MethodParameterIn, secondParam: MethodParameterIn) =
         m.parameter.l
@@ -312,6 +312,83 @@ class ConstructorTests extends KotlinCode2CpgFixture(withOssDataflow = false) {
       receiver.argumentIndex shouldBe 0
       argument.code shouldBe "1"
       argument.argumentIndex shouldBe 1
+    }
+  }
+
+  "CPG for secondary constructors delegating to a primary constructor" should {
+    val cpg = code("""|package com.ex
+        |
+        |open class Base(val x: Int) {
+        |    constructor() : this(3)
+        |    constructor(a: String) : this(a.toInt())
+        |}
+        |""".stripMargin)
+
+    "should preserve this-delegation target, position and argument" in {
+      val List(baseNoArgCtor) =
+        cpg.typeDecl.fullNameExact("com.ex.Base").method.fullNameExact("com.ex.Base.<init>:void()").l
+      val List(baseDelegation) = baseNoArgCtor.call.nameExact(Defines.ConstructorMethodName).l
+      baseDelegation.methodFullName shouldBe "com.ex.Base.<init>:void(int)"
+      baseDelegation.lineNumber shouldBe Some(4)
+      baseDelegation.argument.map(_.code).l shouldBe List("this", "3")
+      baseDelegation.argument.map(_.argumentIndex).l shouldBe List(0, 1)
+    }
+
+    "should preserve nested call arguments in source order" in {
+      val List(baseStringCtor) =
+        cpg.typeDecl.fullNameExact("com.ex.Base").method.fullNameExact("com.ex.Base.<init>:void(java.lang.String)").l
+      val List(baseDelegation) = baseStringCtor.call.nameExact(Defines.ConstructorMethodName).l
+      baseDelegation.methodFullName shouldBe "com.ex.Base.<init>:void(int)"
+      baseDelegation.lineNumber shouldBe Some(5)
+      baseDelegation.argument.map(_.code).l shouldBe List("this", "a.toInt()")
+      baseDelegation.argument.map(_.argumentIndex).l shouldBe List(0, 1)
+    }
+  }
+
+  "CPG for a secondary constructor delegating to a superclass constructor" should {
+    val cpg = code("""|package com.ex
+        |
+        |open class Base(val x: Int)
+        |
+        |class Child : Base {
+        |    constructor(y: Int) : super(y)
+        |}
+        |""".stripMargin)
+
+    "should preserve super-delegation target, position and argument" in {
+      val List(childIntCtor) =
+        cpg.typeDecl.fullNameExact("com.ex.Child").method.fullNameExact("com.ex.Child.<init>:void(int)").l
+      val List(superDelegation) = childIntCtor.call.nameExact(Defines.ConstructorMethodName).l
+      superDelegation.methodFullName shouldBe "com.ex.Base.<init>:void(int)"
+      superDelegation.lineNumber shouldBe Some(6)
+      superDelegation.argument.map(_.code).l shouldBe List("this", "y")
+      superDelegation.argument.map(_.argumentIndex).l shouldBe List(0, 1)
+    }
+  }
+
+  "CPG for secondary constructors without a primary constructor" should {
+    val cpg = code("""|package com.ex
+        |
+        |open class Base(val x: Int)
+        |
+        |class Child : Base {
+        |    constructor(y: Int) : super(y)
+        |    constructor() : this(5)
+        |}
+        |""".stripMargin)
+
+    "should not synthesize a duplicate constructor" in {
+      cpg.typeDecl.fullNameExact("com.ex.Child").method.fullNameExact("com.ex.Child.<init>:void()").size shouldBe 1
+    }
+
+    "should resolve this-delegation to another secondary constructor" in {
+      val List(childNoArgCtor) =
+        cpg.typeDecl.fullNameExact("com.ex.Child").method.fullNameExact("com.ex.Child.<init>:void()").l
+      val List(childDelegation) = childNoArgCtor.call.nameExact(Defines.ConstructorMethodName).l
+      childDelegation.methodFullName shouldBe "com.ex.Child.<init>:void(int)"
+      childDelegation.lineNumber shouldBe Some(7)
+      childDelegation.argument.map(_.code).l shouldBe List("this", "5")
+      childDelegation.argument.map(_.argumentIndex).l shouldBe List(0, 1)
     }
   }
 }

@@ -441,12 +441,12 @@ class TypeDeclTests extends KotlinCode2CpgFixture(withOssDataflow = false) {
       |}
       |""".stripMargin)
 
-    "should contain a METHOD node for the secondary ctor with a call to the primary ctor as the first child of its BLOCK" in {
+    "should contain a METHOD node for the secondary ctor with a call to the superclass ctor as the first child of its BLOCK" in {
       val List(secondaryCtor: Method) =
         cpg.method.name("<init>").where(_.parameter.nameExact("y")).l
       val List(firstCallOfSecondaryCtor: Call) =
         secondaryCtor.block.astChildren.collectAll[Call].take(1).l
-      firstCallOfSecondaryCtor.methodFullName shouldBe "mypkg.QClass.<init>:void()"
+      firstCallOfSecondaryCtor.methodFullName shouldBe "mypkg.PClass.<init>:void(int)"
     }
   }
 

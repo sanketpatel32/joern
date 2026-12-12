@@ -212,15 +212,14 @@ class TypeDeclTests extends KotlinCode2CpgFixture(withOssDataflow = true) {
         |}
         |""".stripMargin)
 
-    "have their own instance of primaryCtorCall nodes" in {
+    "have implicit superclass constructor calls" in {
       cpg.typeDecl.nameExact("AClass").method.isConstructor.fullName.l shouldBe List(
-        "AClass.<init>:void()",
         "AClass.<init>:void(java.lang.String)",
         "AClass.<init>:void(java.lang.String,int)"
       )
       val List(call1, call2) = cpg.method.nameExact("<init>").filter(_.parameter.size > 1).call.nameExact("<init>").l
-      call1.method.fullName shouldBe "AClass.<init>:void(java.lang.String)"
-      call2.method.fullName shouldBe "AClass.<init>:void(java.lang.String,int)"
+      call1.methodFullName shouldBe "kotlin.Any.<init>:void()"
+      call2.methodFullName shouldBe "kotlin.Any.<init>:void()"
     }
   }
 
